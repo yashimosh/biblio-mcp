@@ -86,27 +86,30 @@ export async function searchBooks(
   };
 }
 
-/** Resolve every download candidate we can find for an md5. */
-export async function resolveDownloads(md5: string): Promise<DownloadLink[]> {
+/**
+ * Resolve every download candidate we can find for an md5. A source that fails
+ * is reported in `errors`, so an empty `links` is distinguishable from "every
+ * source was down". Member quota is handled after free downloads fail.
+ */
+export async function resolveDownloads(md5: string): Promise<{ links: DownloadLink[]; errors: SourceError[] }> {
   const links: DownloadLink[] = [];
+  const errors: SourceError[] = [];
+  const fail = (source: SourceId, reason: any) =>
+    errors.push({ source, error: String(reason?.message ?? reason) });
 
-  const [fastRes, libgenRes, annasRes] = await Promise.allSettled([
-    annas.fastDownload(md5),
+  const [libgenRes, annasRes] = await Promise.allSettled([
     libgen.downloadLinks(md5),
     annas.details(md5),
   ]);
 
-  // Member fast-download goes first when available: it is a direct file URL and
-  // the only path that survives the DDoS-Guard challenge on the HTML mirrors.
-  // Resolves to null when no API key is configured, so unsubscribed setups are
-  // unaffected.
-  if (fastRes.status === "fulfilled" && fastRes.value) links.push(fastRes.value);
   if (libgenRes.status === "fulfilled") links.push(...libgenRes.value);
+  else fail("libgen", libgenRes.reason);
   if (annasRes.status === "fulfilled") links.push(...annasRes.value.downloadLinks);
+  else fail("annas", annasRes.reason);
 
   // Surface an IPFS CID as gateway links if one appears among Anna's links.
   const cid = links
-    .map((l) => l.url.match(/\/ipfs\/([A-Za-z0-9]+)/)?.[1])
+    .map((l) => l.url.match(/\/ipfs\/([A-Za-z0-9]+(?:\/[^?#]*)?(?:\?[^#]*)?)/)?.[1])
     .find(Boolean);
   if (cid) {
     for (const gw of IPFS_GATEWAYS) {
@@ -116,7 +119,7 @@ export async function resolveDownloads(md5: string): Promise<DownloadLink[]> {
     }
   }
 
-  return links;
+  return { links, errors };
 }
 
 export { annas, libgen, scihub, zlibrary };

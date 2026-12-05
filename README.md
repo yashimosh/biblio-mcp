@@ -4,11 +4,12 @@
 [![npm version](https://img.shields.io/npm/v/biblio-mcp.svg)](https://www.npmjs.com/package/biblio-mcp)
 [![license](https://img.shields.io/npm/l/biblio-mcp.svg)](LICENSE)
 
-**One [Model Context Protocol (MCP)](https://modelcontextprotocol.io) server that searches Anna's Archive, Library Genesis (Libgen), Sci-Hub, and Z-Library — all at once.**
+**One [Model Context Protocol (MCP)](https://modelcontextprotocol.io) server for Anna's Archive, Library Genesis (Libgen), Sci-Hub, and Z-Library. Book search queries Anna's Archive, Libgen and Z-Library concurrently; paper resolution uses Sci-Hub.**
 
 Search millions of books, academic papers, and research articles across every major shadow library through a single unified interface. Resolve download links and fetch files directly from your AI assistant — Claude Code, Claude Desktop, Cline, Cursor, or any MCP-compatible client.
 
-No API keys. No login. No per-source servers to juggle. One server, six tools, four sources.
+Free search and link resolution need no API key or login. The optional member
+download fallback requires a key. One server, six tools, four sources.
 
 ---
 
@@ -21,7 +22,7 @@ It connects to any MCP client (Claude, Cline, Cursor, Windsurf, or custom agents
 ### How it works
 
 1. **Fan-out search** — a single query hits Anna's Archive, Library Genesis, and Z-Library concurrently.
-2. **MD5-based deduplication** — results from different sources for the same book are merged by MD5 hash (the universal identifier these libraries share), keeping the richest metadata from each.
+2. **MD5-based deduplication** — results from Anna's Archive and Libgen for the same book are merged by MD5 hash, keeping the richest metadata from each. Z-Library results carry no MD5: they are listed as they come, not merged, and cannot be passed to `get_download_links` or `download_book`.
 3. **Mirror rotation** — every source declares a list of mirror domains. A dead or blocked host automatically falls through to the next working one, which is remembered for future requests.
 4. **Fault isolation** — if one source is down, the others still return results. Failures are reported separately, never silently swallowed.
 
@@ -32,7 +33,7 @@ It connects to any MCP client (Claude, Cline, Cursor, Windsurf, or custom agents
 | **Anna's Archive** | Book search, metadata, download links (partner servers, IPFS) | 36M+ books and papers |
 | **Library Genesis (Libgen)** | Book search, academic paper search (scimag), direct `get.php` downloads | 15M+ books, 100M+ papers |
 | **Sci-Hub** | Paper PDF resolution by DOI, URL, or title | 85M+ research articles |
-| **Z-Library** | Best-effort public book search (no login required) | 14M+ books |
+| **Z-Library** | Best-effort public book search (no login required); results have no MD5 | 14M+ books |
 
 ## Install
 
@@ -80,10 +81,10 @@ biblio-mcp uses **stdio transport** — any MCP client that can launch a subproc
 
 | Tool | What it does |
 |---|---|
-| `search_books` | Search Anna's Archive + Libgen + Z-Library at once; merged & deduped by MD5. Returns title, author, year, format, size, and md5 for each result. |
+| `search_books` | Search Anna's Archive + Libgen + Z-Library at once; merged & deduped by MD5. Returns title, author, year, format, size, and md5 for each result. Z-Library results have no `md5` and are not deduped. |
 | `book_details` | Full metadata + download options for one book by MD5 hash. |
-| `get_download_links` | Every resolvable download URL for an MD5 — Libgen `get.php`, Anna's partner servers, IPFS gateways. Links marked `direct: true` point straight at the file. |
-| `download_book` | Fetch the actual file to a local directory by MD5 (tries every direct link in order until one succeeds). |
+| `get_download_links` | Every resolvable download URL for an MD5 — Libgen `get.php`, Anna's partner servers, IPFS gateways. Links marked `direct: true` point straight at the file. Returns `{ links, errors }`: a source that could not be reached is named in `errors`. Never uses member quota. |
+| `download_book` | Fetch the actual file to a local directory by MD5 (tries every direct link in order until one succeeds). See [Download safety](#download-safety). |
 | `search_papers` | Academic paper / article search via Library Genesis scimag; returns DOIs and metadata. |
 | `get_paper` | Resolve a paper's PDF via Sci-Hub by DOI, URL, or title. Returns the direct PDF URL when available. |
 
@@ -93,7 +94,33 @@ biblio-mcp uses **stdio transport** — any MCP client that can launch a subproc
 
 1. `search_books({ query: "dune frank herbert" })` → results, each with an `md5`
 2. `get_download_links({ md5: "..." })` → pick a `direct: true` link, **or**
-3. `download_book({ md5: "...", output_dir: "~/Downloads/books" })` → saved file
+3. `download_book({ md5: "...", output_dir: "/home/you/Downloads/books" })` → saved file
+
+`output_dir` must be an absolute path. `~` is not expanded, and a relative path
+is refused, including the empty string.
+
+### Download safety
+
+`download_book` streams each candidate to a private temp file and keeps it only
+if it passes every check:
+
+- at most `BIBLIO_MAX_DOWNLOAD_BYTES` (default 500 MB);
+- not an HTML page, whatever content type or size it was served with;
+- its MD5 equals the requested one. A saved result reports `md5_verified: true`.
+
+Only then is `output_dir` created, a private staging copy completed, and the
+complete file published with an exclusive link. `filename` must be a valid
+Windows bare filename. An existing file is replaced only with `overwrite: true`;
+the old file is sent to the Recycle Bin after staging succeeds.
+Overwrite needs the Recycle Bin and is Windows only. On Linux/macOS,
+`overwrite: true` is refused before any request; the server removes its own
+staging files with `unlink` and removes their empty directories.
+
+Free direct links are tried first. Only when they all fail and
+`use_member_quota: true` is explicit does it ask the Anna's Archive member
+fast-download API once. That API needs `BIBLIO_ANNAS_API_KEY` and spends one of
+the account's daily fast downloads per call. It is off by default and is never
+used by `get_download_links`. Failures are reported in `errors`.
 
 **Papers:**
 
@@ -106,12 +133,18 @@ All optional — sensible defaults ship built-in. Override via environment varia
 
 | Variable | Purpose | Default |
 |---|---|---|
-| `BIBLIO_ANNAS_MIRRORS` | Comma-separated Anna's Archive base URLs | `.org, .se, .li, .gl` |
+| `BIBLIO_ANNAS_MIRRORS` | Comma-separated Anna's Archive base URLs | `.gl, .gd, .pk` |
 | `BIBLIO_LIBGEN_MIRRORS` | Comma-separated Libgen base URLs | `.li, .is, .rs, .st, .gs, .vg` |
 | `BIBLIO_SCIHUB_MIRRORS` | Comma-separated Sci-Hub base URLs | `.ren, .mksa.top, .hkvisa.net, .se, .st, .ru` |
-| `BIBLIO_ZLIB_MIRRORS` | Comma-separated Z-Library domains | `z-lib.io, z-library.sk, …` |
-| `BIBLIO_IPFS_GATEWAYS` | IPFS gateway bases for CID fallback | `ipfs.io, cloudflare-ipfs, pinata` |
-| `BIBLIO_TIMEOUT_MS` | Per-request timeout | `20000` |
+| `BIBLIO_ZLIB_MIRRORS` | Comma-separated Z-Library domains | `z-lib.io, z-library.sk, 1lib.sk, zlibrary-global.se` |
+| `BIBLIO_IPFS_GATEWAYS` | IPFS gateway bases for CID fallback | `ipfs.io, cloudflare-ipfs.com, gateway.pinata.cloud` |
+| `BIBLIO_TIMEOUT_MS` | Max wait for a response to start | `20000` |
+| `BIBLIO_IDLE_TIMEOUT_MS` | Max silence while a response body is being read | same as `BIBLIO_TIMEOUT_MS` |
+| `BIBLIO_TOTAL_TIMEOUT_MS` | Max time for one whole request, body included | `1800000` (30 min) |
+| `BIBLIO_MAX_DOWNLOAD_BYTES` | Largest file `download_book` accepts | `524288000` (500 MB) |
+| `BIBLIO_ANNAS_API_KEY` | Anna's Archive member key, used only by `download_book` with `use_member_quota: true`. Set it in the MCP client's `env`; never put it in a file under version control. | unset |
+
+The defaults are the lists in [`src/mirrors.ts`](src/mirrors.ts) (Z-Library: [`src/providers/zlibrary.ts`](src/providers/zlibrary.ts)).
 
 ## Why biblio-mcp instead of separate servers?
 
@@ -119,17 +152,23 @@ All optional — sensible defaults ship built-in. Override via environment varia
 |---|---|---|
 | **Setup** | One `npx` command | Install 4 servers in 3 languages (Go, Python, Node) |
 | **Config** | One entry in MCP settings | Four entries, four sets of env vars |
-| **Dedup** | Automatic — same book from 3 sources = 1 result | Manual — you see duplicates |
+| **Dedup** | Anna's/Libgen records sharing an MD5 merge; Z-Library records stay separate | Manual — you see duplicates |
 | **Mirrors** | Built-in rotation, one file to update | Each server manages its own |
 | **Fault tolerance** | Source down? Others still work | Server down? That source is gone |
 | **Papers + Books** | Both in one server | Need separate servers for Sci-Hub vs Libgen |
 
 ## Known limitations
 
-- **Sci-Hub** mirrors sometimes gate behind captcha, but the PDF embed URL is
-  still present in the HTML for most mirrors. `get_paper` extracts it
-  successfully in the vast majority of cases. If all mirrors fail, it returns
-  fallback URLs so you can open the article in a browser.
+- **Sci-Hub** mirrors sometimes gate behind captcha; where the PDF embed URL is
+  still present in the HTML, `get_paper` extracts it. A mirror without a usable
+  PDF URL is rejected and the next mirror is tried. When every mirror fails,
+  `get_paper` returns an error naming each mirror's failure, and no URLs.
+- **Mirror pages are checked before they are trusted.** A response that is
+  empty, an anti-bot challenge page, or not the expected page is counted as a
+  failed mirror and the next one is tried. Sci-Hub accepts challenge pages only
+  when they contain a usable PDF URL.
+- Libgen tries an alternate search endpoint only after an HTTP 404/405 indicates
+  an unsupported route. If both route attempts fail, the error preserves both.
 - **Z-Library** rotates domains and gates most of its catalog behind login. The
   built-in public search is best-effort; when it's blocked, Anna's Archive
   (which indexes the Z-Library collection) covers the same books. Point
@@ -146,11 +185,11 @@ Install biblio-mcp (`claude mcp add -s user biblio -- npx biblio-mcp`), then ask
 
 ### Does this work with ChatGPT or other AI assistants?
 
-biblio-mcp uses the Model Context Protocol (MCP) standard. It works with any MCP-compatible client: Claude Code, Claude Desktop, Cline, Cursor, Windsurf, and custom agents built with the MCP SDK. ChatGPT does not currently support MCP.
+biblio-mcp uses MCP stdio transport. Use a client that can launch an MCP stdio server.
 
 ### Do I need an account on any of these sites?
 
-No. biblio-mcp queries publicly accessible pages only. No API keys, no login, no cookies. For Z-Library, an account gives access to more results — set `BIBLIO_ZLIB_MIRRORS` to your personal domain if you have one.
+No. biblio-mcp queries publicly accessible pages only. No login, no cookies, and no API key unless you opt into the Anna's Archive member fast download (`BIBLIO_ANNAS_API_KEY`). For Z-Library, an account gives access to more results — set `BIBLIO_ZLIB_MIRRORS` to your personal domain if you have one.
 
 ### What happens when a mirror goes down?
 
@@ -166,13 +205,15 @@ Those are single-source servers. biblio-mcp combines all four into one server wi
 
 ### Does biblio-mcp host or store any content?
 
-No. It is a client that queries publicly reachable third-party websites and returns metadata and URLs. It hosts no files, stores no content, and maintains no index.
+It hosts no files and maintains no search index. It returns third-party metadata
+and URLs; an explicit `download_book` call saves verified content locally.
 
 ## Development
 
 ```bash
 npm run dev     # run from source via tsx
 npm run build   # compile to dist/
+npm test        # build, then offline tests (mocked fetch, no network)
 npm run smoke   # live end-to-end test against real mirrors
 ```
 
@@ -181,7 +222,8 @@ npm run smoke   # live end-to-end test against real mirrors
 ```
 src/
   index.ts          MCP server + tool definitions (stdio transport)
-  http.ts           mirror-rotating fetch (retry, timeout, per-host stickiness)
+  download.ts       download_book: temp file, size/HTML/MD5 checks, no overwrite
+  http.ts           mirror-rotating fetch (timeouts, page validation, per-host stickiness)
   mirrors.ts        all mirror domains — the one file to edit when hosts change
   types.ts          shared Book / Paper / DownloadLink data model
   providers/

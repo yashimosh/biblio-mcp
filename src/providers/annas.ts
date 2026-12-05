@@ -5,7 +5,7 @@
 // the detail/metadata resolver for any md5.
 
 import * as cheerio from "cheerio";
-import { fetchFromMirrors } from "../http.js";
+import { absUrl, expectPage, fetchFromMirrors, getText } from "../http.js";
 import { ANNAS_MIRRORS } from "../mirrors.js";
 import type { Book, DownloadLink } from "../types.js";
 
@@ -28,10 +28,12 @@ function parseMeta(metaText: string): Partial<Book> {
 }
 
 export async function search(query: string, limit: number): Promise<Book[]> {
-  const { html, base } = await fetchFromMirrors(GROUP, ANNAS_MIRRORS, (b) =>
-    `${b}/search?q=${encodeURIComponent(query)}`
+  const { html, finalUrl } = await fetchFromMirrors(
+    GROUP,
+    ANNAS_MIRRORS,
+    (b) => `${b}/search?q=${encodeURIComponent(query)}`,
+    expectPage(/\/md5\/[a-f0-9]{32}|no (?:results|matches)|0 results/i, "Anna's Archive search")
   );
-  const $ = cheerio.load(html);
   const books: Book[] = [];
   const seen = new Set<string>();
 
@@ -44,7 +46,7 @@ export async function search(query: string, limit: number): Promise<Book[]> {
   $$('a[href^="/md5/"]').each((_i, el) => {
     if (books.length >= limit) return false;
     const href = $$(el).attr("href") || "";
-    const md5 = href.match(/\/md5\/([a-f0-9]{32})/)?.[1];
+    const md5 = href.match(/\/md5\/([a-f0-9]{32})/i)?.[1]?.toLowerCase();
     if (!md5 || seen.has(md5)) return;
 
     const block = $$(el);
@@ -58,14 +60,17 @@ export async function search(query: string, limit: number): Promise<Book[]> {
 
     const coverUrl = block.find("img").first().attr("src") || undefined;
     // Metadata typically lives in sibling divs after the cover anchor.
-    const metaText = block.parent().text().replace(/\s+/g, " ").trim();
+    const parent = block.parent();
+    const meta = (parent.find('a[href^="/md5/"]').length === 1 ? parent : block).clone();
+    meta.find("h3, .text-xl, .font-bold, .text-lg").remove();
+    const metaText = meta.text().replace(/\s+/g, " ").trim();
 
     seen.add(md5);
     books.push({
       source: "annas",
       md5,
       title,
-      url: `${base}/md5/${md5}`,
+      url: absUrl(`/md5/${md5}`, finalUrl),
       coverUrl,
       ...parseMeta(metaText),
     });
@@ -78,22 +83,41 @@ export async function search(query: string, limit: number): Promise<Book[]> {
 export async function details(
   md5: string
 ): Promise<Book & { downloadLinks: DownloadLink[] }> {
-  const { html, base } = await fetchFromMirrors(GROUP, ANNAS_MIRRORS, (b) =>
-    `${b}/md5/${md5}`
+  // A real record page names its own md5; a parked or challenge page does not.
+  const { html, finalUrl } = await fetchFromMirrors(
+    GROUP,
+    ANNAS_MIRRORS,
+    (b) => `${b}/md5/${md5}`,
+    (page) => {
+      const problem = expectPage(new RegExp(md5, 'i'), 'record')(page);
+      if (problem) return problem;
+      const $ = cheerio.load(page);
+      return $('h1').text().trim() || extractDownloadLinks($, 'https://record.invalid/').length
+        ? undefined : 'record has no title or download metadata';
+    }
   );
   const $ = cheerio.load(html);
 
   const title = $("h1").first().text().trim() || $("title").text().trim();
-  const metaText = $("main, body").text().replace(/\s+/g, " ").trim();
+  const metaText = $("h1").first().parent().find(".text-sm, .metadata").first().text().replace(/\s+/g, " ").trim();
+  const metadata: Partial<Book> = {};
+  const fields: Record<string, keyof Book> = { author: "author", authors: "author", publisher: "publisher", isbn: "isbn", pages: "pages", "page count": "pages", year: "year", language: "language", format: "format", size: "size" };
+  $("dt, tr").each((_i, el) => {
+    const label = $(el).is("dt") ? $(el).text() : $(el).find("th, td").first().text();
+    const value = $(el).is("dt") ? $(el).next("dd").text() : $(el).find("td").last().text();
+    const field = fields[label.trim().replace(/:$/, "").toLowerCase()];
+    if (field && value.trim()) metadata[field] = value.trim() as never;
+  });
 
-  const downloadLinks = extractDownloadLinks($, base);
+  const downloadLinks = extractDownloadLinks($, finalUrl);
 
   return {
     source: "annas",
     md5,
     title,
-    url: `${base}/md5/${md5}`,
+    url: finalUrl,
     ...parseMeta(metaText),
+    ...metadata,
     downloadLinks,
   };
 }
@@ -109,24 +133,28 @@ export async function details(
  *   2. It is a JSON endpoint, so it is not behind the DDoS-Guard JS challenge
  *      that blocks the HTML mirrors from any non-browser client.
  *
- * No key set => returns null and the caller falls through to the scraped links.
- * The key is read from the environment and never logged, echoed, or included
- * in the returned label.
+ * Every call spends one of the account's daily fast downloads, so this runs
+ * only when the caller asked for it (download_book `use_member_quota`), never
+ * during plain link lookup. Throws when no key is set or no mirror yields a
+ * URL. The key is read from the environment and never logged, echoed, or
+ * included in the returned label or in an error.
  */
-export async function fastDownload(md5: string): Promise<DownloadLink | null> {
+export async function fastDownload(md5: string): Promise<DownloadLink> {
   const key = process.env.BIBLIO_ANNAS_API_KEY?.trim();
-  if (!key) return null;
+  if (!key) throw new Error("fast download: BIBLIO_ANNAS_API_KEY is not set");
 
-  for (const base of ANNAS_MIRRORS) {
+  const failures: string[] = [];
+  // A request may spend quota even when its response fails; never retry it.
+  for (const base of ANNAS_MIRRORS.slice(0, 1)) {
     try {
-      const res = await fetch(
-        `${base}/dyn/api/fast_download.json?md5=${md5}&key=${encodeURIComponent(key)}`,
-        { signal: AbortSignal.timeout(20_000) }
-      );
-      if (!res.ok) continue;
-      const data: any = await res.json();
+      const data: any = JSON.parse(await getText(
+        `${base}/dyn/api/fast_download.json?md5=${md5}&key=${encodeURIComponent(key)}`
+      ));
       const url: unknown = data?.download_url ?? data?.url;
-      if (typeof url !== "string" || !url) continue;
+      if (typeof url !== "string" || !url) {
+        failures.push(`${base} -> ${data?.error ?? "no download_url in response"}`);
+        break;
+      }
 
       // Surface remaining quota when the API reports it, so a run can see it
       // is burning through the daily allowance.
@@ -139,16 +167,23 @@ export async function fastDownload(md5: string): Promise<DownloadLink | null> {
           : "Anna's Archive fast download (member)";
 
       return { source: "annas", label, url, direct: true };
-    } catch {
-      // Dead or blocked mirror — try the next one.
+    } catch (err) {
+      // Quota may already be spent; report this response without retrying.
+      failures.push(`${base} -> ${(err as Error).message}`);
     }
   }
-  return null;
+  let message = `fast download failed: ${failures.join("; ")}`;
+  const forms = [key, encodeURIComponent(key), encodeURI(key), new URLSearchParams({ key }).toString().slice(4)];
+  for (const form of forms.sort((a, b) => b.length - a.length)) {
+    const pattern = form.replace(/[.*+?^${}()|[\]\\]/g, "\\$&").replace(/%[0-9A-F]{2}/g, (part) => `%${part.slice(1).split("").map((c) => /[A-F]/.test(c) ? `[${c}${c.toLowerCase()}]` : c).join("")}`);
+    message = message.replace(new RegExp(pattern, "g"), "***");
+  }
+  throw new Error(message);
 }
 
 function extractDownloadLinks(
   $: cheerio.CheerioAPI,
-  base: string
+  pageUrl: string
 ): DownloadLink[] {
   const links: DownloadLink[] = [];
   $("a").each((_i, el) => {
@@ -160,7 +195,8 @@ function extractDownloadLinks(
       /^download/i.test(text) ||
       /download now|option #/i.test(text.toLowerCase());
     if (!isDownload) return;
-    const url = href.startsWith("http") ? href : `${base}${href}`;
+    const url = absUrl(href, pageUrl);
+    if (!url) return;
     links.push({
       source: "annas",
       label: text.slice(0, 80) || "download",

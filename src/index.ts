@@ -7,9 +7,8 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { z } from "zod";
-import { writeFile, mkdir } from "node:fs/promises";
-import { join, isAbsolute } from "node:path";
-import { getBuffer } from "./http.js";
+import { createRequire } from "node:module";
+import { downloadBook, type DownloadBookArgs } from "./download.js";
 import {
   searchBooks,
   resolveDownloads,
@@ -20,34 +19,15 @@ import {
 } from "./providers/index.js";
 import type { SourceId } from "./types.js";
 
-const server = new McpServer({ name: "biblio-mcp", version: "1.0.0" });
+// package.json sits one level above both src/ and dist/.
+const { version } = createRequire(import.meta.url)("../package.json");
 
-const json = (data: unknown) => ({
+const server = new McpServer({ name: "biblio-mcp", version });
+
+const json = (data: unknown, isError = false) => ({
+  ...(isError ? { isError: true } : {}),
   content: [{ type: "text" as const, text: JSON.stringify(data, null, 2) }],
 });
-
-// Many mirrors (e.g. Libgen get.php) serve everything as
-// application/octet-stream, so content-type alone can't tell an EPUB from a
-// PDF. Sniff the actual file signature instead, falling back to content-type
-// and finally "bin".
-function sniffExt(buffer: Buffer, contentType?: string | null): string {
-  if (buffer.length >= 4) {
-    if (buffer.subarray(0, 4).toString("latin1") === "%PDF") return "pdf";
-    if (buffer.subarray(0, 2).toString("latin1") === "PK") {
-      // ZIP-based: EPUB has "mimetype" as the first archive entry naming
-      // application/epub+zip; CBZ/plain ZIP won't. Cheap heuristic: scan the
-      // first few KB for the EPUB mimetype string.
-      const head = buffer.subarray(0, 4096).toString("latin1");
-      return head.includes("application/epub+zip") ? "epub" : "zip";
-    }
-    if (buffer.subarray(0, 4).toString("latin1") === "Rar!") return "rar";
-    if (buffer.subarray(60, 68).toString("latin1") === "BOOKMOBI") return "mobi";
-    if (buffer.subarray(0, 8).toString("latin1") === "AT&TFORM") return "djvu";
-  }
-  if (contentType?.includes("epub")) return "epub";
-  if (contentType?.includes("pdf")) return "pdf";
-  return "bin";
-}
 
 // ---------------------------------------------------------------------------
 // search_books — the headline tool
@@ -55,8 +35,10 @@ function sniffExt(buffer: Buffer, contentType?: string | null): string {
 server.tool(
   "search_books",
   "Search for books/documents across Anna's Archive, Library Genesis, and " +
-    "Z-Library at once. Results are merged and de-duplicated by MD5 hash. Each " +
-    "result includes an `md5` you can pass to get_download_links or download_book.",
+    "Z-Library at once. Results are merged and de-duplicated by MD5 hash. " +
+    "Anna's Archive and Libgen results include an `md5` you can pass to " +
+    "get_download_links or download_book. Z-Library results carry no `md5`: " +
+    "they are not de-duplicated and cannot be downloaded by hash.",
   {
     query: z.string().describe("Title, author, ISBN, or topic to search for."),
     sources: z
@@ -77,7 +59,7 @@ server.tool(
       (sources as SourceId[]) ?? BOOK_SOURCES,
       limit ?? 20
     );
-    return json({ ...result, total: result.results.length });
+    return json({ ...result, total: result.results.length }, result.results.length === 0 && result.errors.length > 0);
   }
 );
 
@@ -101,13 +83,14 @@ server.tool(
   "get_download_links",
   "Resolve every available download link for a book by MD5 — Libgen direct " +
     "(get.php), Anna's Archive partners, and IPFS gateways. Links marked " +
-    "`direct: true` point straight at the file.",
+    "`direct: true` point straight at the file. Sources that could not be " +
+    "reached are listed in `errors`. Never spends member fast-download quota.",
   {
     md5: z.string().regex(/^[a-fA-F0-9]{32}$/, "must be a 32-char MD5 hash"),
   },
   async ({ md5 }) => {
-    const links = await resolveDownloads(md5.toLowerCase());
-    return json({ md5: md5.toLowerCase(), count: links.length, links });
+    const { links, errors } = await resolveDownloads(md5.toLowerCase());
+    return json({ md5: md5.toLowerCase(), count: links.length, links, errors }, links.length === 0 && errors.length > 0);
   }
 );
 
@@ -117,8 +100,11 @@ server.tool(
 server.tool(
   "download_book",
   "Download a book file to a local directory by MD5. Tries direct links " +
-    "(Libgen/IPFS) in order and saves the first that yields a file. Returns the " +
-    "saved path, or the full link list if no direct download succeeds.",
+    "(Libgen/IPFS) in order and saves the first whose bytes match the MD5 " +
+    "(`md5_verified`). HTML pages, oversized and mismatching files are " +
+    "discarded. An existing file is never replaced unless `overwrite` is true. " +
+    "Returns the saved path, or the errors and the full link list if no " +
+    "direct download succeeds.",
   {
     md5: z.string().regex(/^[a-fA-F0-9]{32}$/, "must be a 32-char MD5 hash"),
     output_dir: z
@@ -127,49 +113,24 @@ server.tool(
     filename: z
       .string()
       .optional()
-      .describe("Optional filename; defaults to <md5>.<ext>."),
+      .describe(
+        "Optional bare file name (no path separators); defaults to <md5>.<ext>."
+      ),
+    overwrite: z
+      .boolean()
+      .optional()
+      .describe("Replace an existing file of the same name (default false)."),
+    use_member_quota: z
+      .boolean()
+      .optional()
+      .describe(
+        "After free direct downloads fail, try the Anna's Archive member fast download. Spends one of the " +
+          "account's daily fast downloads; needs BIBLIO_ANNAS_API_KEY (default false)."
+      ),
   },
-  async ({ md5, output_dir, filename }) => {
-    const hash = md5.toLowerCase();
-    const links = await resolveDownloads(hash);
-    const direct = links.filter((l) => l.direct);
-    if (direct.length === 0)
-      return json({
-        saved: false,
-        reason: "No direct download link resolved. Use these links manually.",
-        links,
-      });
-
-    const dir = isAbsolute(output_dir) ? output_dir : join(process.cwd(), output_dir);
-    await mkdir(dir, { recursive: true });
-
-    const errors: string[] = [];
-    for (const link of direct) {
-      try {
-        const { buffer, contentType } = await getBuffer(link.url);
-        // Reject obvious HTML error pages masquerading as downloads.
-        if (
-          (contentType?.includes("text/html") ?? false) &&
-          buffer.length < 50_000
-        ) {
-          errors.push(`${link.label}: got HTML, not a file`);
-          continue;
-        }
-        const ext = filename?.split(".").pop() || sniffExt(buffer, contentType);
-        const name = filename ?? `${hash}.${ext}`;
-        const path = join(dir, name);
-        await writeFile(path, buffer);
-        return json({
-          saved: true,
-          path,
-          bytes: buffer.length,
-          via: link.label,
-        });
-      } catch (e) {
-        errors.push(`${link.label}: ${(e as Error).message}`);
-      }
-    }
-    return json({ saved: false, errors, links });
+  async (args) => {
+    const result = await downloadBook(args as DownloadBookArgs);
+    return json(result, !result.saved);
   }
 );
 

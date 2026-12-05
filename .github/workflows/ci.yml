@@ -15,7 +15,7 @@ jobs:
           node-version: 20
           cache: npm
       - run: npm ci
-      - run: npm run build
+      - run: npm test
       # Verify the built server starts and lists its tools over stdio.
       - name: Smoke-check MCP handshake
         run: |

@@ -4,18 +4,15 @@
 // the PDF. We POST the identifier and extract the PDF src from the response.
 
 import * as cheerio from "cheerio";
-import { fetchFromMirrors } from "../http.js";
+import { absUrl, fetchFromMirrors } from "../http.js";
 import { SCIHUB_MIRRORS } from "../mirrors.js";
 import type { Paper } from "../types.js";
 
 const GROUP = "scihub";
 
-/** Normalize an embedded PDF src into an absolute URL. */
-function absolutize(src: string, base: string): string {
-  if (src.startsWith("//")) return `https:${src}`;
-  if (src.startsWith("http")) return src;
-  if (src.startsWith("/")) return `${base}${src}`;
-  return `${base}/${src}`;
+function pdfSource($: cheerio.CheerioAPI): string {
+  return ($("embed#pdf, iframe#pdf, #article embed, #article iframe").first().attr("src") ||
+    ($("#article a:contains('save'), #article button:contains('save'), #buttons a:contains('save'), #buttons button:contains('save')").attr("onclick") || "").match(/location\.href=['"]([^'"]+)['"]/)?.[1] || "").replace(/#.*$/, "");
 }
 
 /**
@@ -24,36 +21,19 @@ function absolutize(src: string, base: string): string {
  */
 export async function resolve(identifier: string): Promise<Paper> {
   const id = identifier.trim();
-  const { html, base, finalUrl } = await fetchFromMirrors(
+  // No page validator on purpose: Sci-Hub's captcha pages still embed the PDF
+  // URL, so a "challenge" page is a usable answer here.
+  const { html, finalUrl } = await fetchFromMirrors(
     GROUP,
     SCIHUB_MIRRORS,
-    (b) => `${b}/${encodeURIComponent(id)}`
+    (b) => `${b}/${encodeURIComponent(id)}`,
+    (page) => absUrl(pdfSource(cheerio.load(page)), "https://scihub.invalid/") && pdfSource(cheerio.load(page)) ? undefined : "no usable PDF"
   );
 
   const $ = cheerio.load(html);
 
   // The PDF lives in an <embed>/<iframe id="pdf"> or a "save" button onclick.
-  let pdfSrc =
-    $("embed#pdf").attr("src") ||
-    $("iframe#pdf").attr("src") ||
-    $("embed[type='application/pdf']").attr("src") ||
-    $("#article embed").attr("src") ||
-    $("#article iframe").attr("src") ||
-    $("embed[src]").first().attr("src") ||
-    "";
-
-  if (!pdfSrc) {
-    const onclick = $("a:contains('save'), button:contains('save')").attr("onclick") || "";
-    const m = onclick.match(/location\.href=['"]([^'"]+)['"]/);
-    if (m) pdfSrc = m[1];
-  }
-  if (!pdfSrc) {
-    const m = html.match(/(?:src|href)=["']([^"']+\.pdf[^"']*)["']/i);
-    if (m) pdfSrc = m[1];
-  }
-
-  // Strip viewer fragment (e.g. #view=FitH) from PDF URL.
-  if (pdfSrc) pdfSrc = pdfSrc.replace(/#.*$/, "");
+  const pdfSrc = pdfSource($);
 
   const title =
     $("#citation i").first().text().trim() ||
@@ -67,7 +47,7 @@ export async function resolve(identifier: string): Promise<Paper> {
     title,
     doi,
     url: finalUrl,
-    pdfUrl: pdfSrc ? absolutize(pdfSrc, base) : undefined,
+    pdfUrl: pdfSrc ? absUrl(pdfSrc, finalUrl) : undefined,
     mirrors: SCIHUB_MIRRORS.map((m) => `${m}/${encodeURIComponent(id)}`),
   };
 }

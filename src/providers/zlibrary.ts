@@ -3,7 +3,8 @@
 // Z-Library is the flakiest source to automate: it rotates "personal" domains,
 // gates much of its catalog behind login, and sometimes serves a captcha. This
 // provider makes a best-effort public-search attempt across known domains and
-// returns whatever it can parse. It NEVER hard-fails the aggregate search — an
+// returns whatever it can parse. Results carry no MD5 (the public cards do not
+// expose one), so they are neither de-duplicated nor downloadable by hash. It NEVER hard-fails the aggregate search — an
 // empty result is an acceptable outcome here, since Anna's Archive already
 // indexes the Z-Library collection as a reliable fallback.
 //
@@ -12,7 +13,7 @@
 // scope to keep the server credential-free by default.
 
 import * as cheerio from "cheerio";
-import { fetchFromMirrors } from "../http.js";
+import { absUrl, expectPage, fetchFromMirrors } from "../http.js";
 import type { Book } from "../types.js";
 
 const GROUP = "zlibrary";
@@ -24,8 +25,11 @@ const ZLIB_MIRRORS = (process.env.BIBLIO_ZLIB_MIRRORS ??
   .filter(Boolean);
 
 export async function search(query: string, limit: number): Promise<Book[]> {
-  const { html, base } = await fetchFromMirrors(GROUP, ZLIB_MIRRORS, (b) =>
-    `${b}/s/${encodeURIComponent(query)}`
+  const { html, finalUrl } = await fetchFromMirrors(
+    GROUP,
+    ZLIB_MIRRORS,
+    (b) => `${b}/s/${encodeURIComponent(query)}`,
+    expectPage(/z-bookcard|book-item|resItemBox|bookRow|book-card|no (?:results|matches)|0 results/i, "Z-Library search")
   );
   const $ = cheerio.load(html);
   const books: Book[] = [];
@@ -66,7 +70,7 @@ export async function search(query: string, limit: number): Promise<Book[]> {
       year,
       format,
       size: size?.replace(/\s+/, " "),
-      url: href ? (href.startsWith("http") ? href : `${base}${href}`) : undefined,
+      url: href ? absUrl(href, finalUrl) : undefined,
     });
   });
 
