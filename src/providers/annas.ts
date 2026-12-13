@@ -140,8 +140,8 @@ export async function details(
  * included in the returned label or in an error.
  */
 export async function fastDownload(md5: string): Promise<DownloadLink> {
-  const key = process.env.BIBLIO_ANNAS_API_KEY?.trim();
-  if (!key) throw new Error("fast download: BIBLIO_ANNAS_API_KEY is not set");
+  const key = (process.env.BIBLIO_FAST_API_KEY || process.env.BIBLIO_ANNAS_API_KEY)?.trim();
+  if (!key) throw new Error("fast download: BIBLIO_FAST_API_KEY is not set");
 
   const failures: string[] = [];
   // A request may spend quota even when its response fails; never retry it.

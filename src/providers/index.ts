@@ -18,12 +18,24 @@ import type {
   SourceError,
 } from "../types.js";
 
-export const BOOK_SOURCES: SourceId[] = ["annas", "libgen", "zlibrary"];
+export const BOOK_SOURCES: SourceId[] = ["archive", "catalog", "supplemental"];
+
+const legacySourceMap: Record<string, string> = {
+  annas: "archive",
+  libgen: "catalog",
+  zlibrary: "supplemental",
+  archive: "archive",
+  catalog: "catalog",
+  supplemental: "supplemental",
+};
 
 const bookSearchers: Record<
   string,
   (q: string, limit: number) => Promise<Book[]>
 > = {
+  archive: annas.search,
+  catalog: libgen.search,
+  supplemental: zlibrary.search,
   annas: annas.search,
   libgen: libgen.search,
   zlibrary: zlibrary.search,

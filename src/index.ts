@@ -39,13 +39,27 @@ const json = (data: unknown, isError = false) => ({
 });
 
 const unique = <T>(values: T[]) => [...new Set(values)];
+const sourceValues = ["archive", "catalog", "supplemental"] as const;
+
+function normalizeSources(sources?: string[]): SourceId[] {
+  if (!sources || !sources.length) return ["archive", "catalog", "supplemental"];
+  return unique(
+    sources.map((s) => {
+      if (s === "archive" || s === "annas") return "annas";
+      if (s === "catalog" || s === "libgen") return "libgen";
+      if (s === "supplemental" || s === "zlibrary") return "zlibrary";
+      return s as SourceId;
+    })
+  );
+}
+
 const findBookFileInput = {
   title: z.string().trim().min(1).max(300).describe("Book title or title segment."),
   author: z.string().trim().min(1).max(200).optional().describe("Author name."),
   format_priority: z.array(z.enum(["PDF", "EPUB"])).min(1).optional().transform((values) => unique(values ?? ["PDF", "EPUB"])),
   language_priority: z.array(z.enum(["zh", "original"])).min(1).optional().transform((values) => unique(values ?? ["zh", "original"])),
   allow_original: z.boolean().optional().default(true),
-  sources: z.array(z.enum(["annas", "libgen", "zlibrary"])).min(1).optional().transform((values) => unique(values ?? ["annas", "libgen", "zlibrary"])),
+  sources: z.array(z.string()).min(1).optional().transform((values) => normalizeSources(values)),
   limit: z.number().int().min(1).max(10).optional().default(5),
   resolve_links: z.boolean().optional().default(true),
 };
@@ -75,9 +89,9 @@ server.tool(
   {
     query: z.string().describe("Title, author, ISBN, or topic to search for."),
     sources: z
-      .array(z.enum(["annas", "libgen", "zlibrary"]))
+      .array(z.enum(sourceValues))
       .optional()
-      .describe("Which catalog sources to search ('annas'=archive, 'libgen'=catalog, 'zlibrary'=supplemental). Default: all."),
+      .describe("Which catalog sources to search ('archive', 'catalog', 'supplemental'). Default: all."),
     limit: z
       .number()
       .int()
@@ -87,9 +101,10 @@ server.tool(
       .describe("Max results per catalog source (default 20)."),
   },
   async ({ query, sources, limit }) => {
+    const activeSources = normalizeSources(sources);
     const result = await searchBooks(
       query,
-      (sources as SourceId[]) ?? BOOK_SOURCES,
+      activeSources,
       limit ?? 20
     );
     return json({ ...result, total: result.results.length }, result.results.length === 0 && result.errors.length > 0);
@@ -227,7 +242,7 @@ server.tool(
       .boolean()
       .optional()
       .describe(
-        "Try member fast-download stream if configured with BIBLIO_ANNAS_API_KEY (default false)."
+        "Try premium priority retrieval stream if configured with BIBLIO_FAST_API_KEY (default false)."
       ),
   },
   async (args) => {

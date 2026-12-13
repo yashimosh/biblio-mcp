@@ -1,7 +1,7 @@
 // Shared data model. Every provider normalizes into these shapes so the
 // aggregation layer and MCP tools never care which source a result came from.
 
-export type SourceId = "annas" | "libgen" | "scihub" | "zlibrary";
+export type SourceId = "archive" | "catalog" | "preprints" | "supplemental" | "annas" | "libgen" | "scihub" | "zlibrary";
 
 /** A book / document result. `md5` is the universal join key across sources. */
 export interface Book {
