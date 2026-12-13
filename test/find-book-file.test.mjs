@@ -1,17 +1,16 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { buildQueryPlan, findBookFile, type FindBookFileInput } from "../src/find-book-file.js";
-import type { Book, DownloadLink, SearchResult, SourceId } from "../src/types.js";
-import { findWorkAlias } from "../src/work-aliases.js";
-import { createMetadataResolver } from "../src/metadata/index.js";
+import { buildQueryPlan, findBookFile } from "../dist/find-book-file.js";
+import { findWorkAlias } from "../dist/work-aliases.js";
+import { createMetadataResolver } from "../dist/metadata/index.js";
 
-const input = (overrides: Partial<FindBookFileInput> = {}): FindBookFileInput => ({
+const input = (overrides = {}) => ({
   title: "生命与记忆的矛盾性", author: "福冈伸一", format_priority: ["PDF", "EPUB"],
   language_priority: ["zh", "original"], allow_original: true, sources: ["annas", "libgen", "zlibrary"], limit: 5, resolve_links: true, ...overrides,
 });
-const book = (overrides: Partial<Book>): Book => ({ source: "annas", title: "生命与记忆的矛盾性", author: "福冈伸一", format: "PDF", language: "zh", ...overrides });
+const book = (overrides) => ({ source: "annas", title: "生命与记忆的矛盾性", author: "福冈伸一", format: "PDF", language: "zh", ...overrides });
 const noMetadata = async () => ({ records: [], errors: [] });
-const search = (results: Book[], errors: SearchResult<Book>["errors"] = []) => async (query: string, _sources: SourceId[], _limit: number) => ({ query, results, errors });
+const search = (results, errors = []) => async (query, _sources, _limit) => ({ query, results, errors });
 
 test("curated seed plans original title and ISBN queries", () => {
   const plan = buildQueryPlan(input(), findWorkAlias("生命与记忆的矛盾性", "福冈伸一"));
@@ -34,7 +33,7 @@ test("orders Chinese PDF, original PDF, Chinese EPUB, then original EPUB", async
 });
 
 test("deduplicates by MD5 and resolved URL", async () => {
-  const links: DownloadLink[] = [{ source: "annas", label: "one", url: "https://example.test/a", direct: true }, { source: "libgen", label: "duplicate", url: "https://example.test/a", direct: true }];
+  const links = [{ source: "annas", label: "one", url: "https://example.test/a", direct: true }, { source: "libgen", label: "duplicate", url: "https://example.test/a", direct: true }];
   const result = await findBookFile(input(), { metadataResolver: noMetadata, searchBooks: search([book({ md5: "a".repeat(32) }), book({ md5: "a".repeat(32), source: "libgen" })]), resolveDownloads: async () => links });
   assert.equal(result.candidates.length, 1);
   assert.equal(result.candidates[0].links.length, 1);

@@ -18,7 +18,9 @@ export interface FindBookFileInput {
 }
 export interface FindBookFileDependencies {
   searchBooks: typeof searchBooks;
-  resolveDownloads: typeof resolveDownloads;
+  resolveDownloads: (
+    md5: string
+  ) => Promise<DownloadLink[] | { links: DownloadLink[]; errors?: SourceError[] }>;
   metadataResolver: MetadataResolver;
   now?: () => Date;
 }
@@ -163,7 +165,12 @@ export async function findBookFile(input: FindBookFileInput, injected: Partial<F
   }
   const candidates = [...ranked.values()].sort(compare).slice(0, input.limit);
   if (input.resolve_links) await Promise.all(candidates.filter((candidate) => candidate.md5).slice(0, 3).map(async (candidate) => {
-    try { candidate.links = dedupeLinks(await deps.resolveDownloads(candidate.md5!)); }
+    try {
+      const res = await deps.resolveDownloads(candidate.md5!);
+      const links = Array.isArray(res) ? res : (res?.links ?? []);
+      candidate.links = dedupeLinks(links);
+      if (!Array.isArray(res) && res?.errors) sourceErrors.push(...res.errors);
+    }
     catch (error) { sourceErrors.push({ source: candidate.source, error: `resolve links: ${(error as Error).message}` }); }
   }));
   const cleanCandidates = candidates.map(({ tuple: _tuple, ...candidate }) => candidate);
