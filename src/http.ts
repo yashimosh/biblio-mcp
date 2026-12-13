@@ -10,6 +10,8 @@ import dns from "node:dns";
 import { createWriteStream } from "node:fs";
 import { isIP } from "node:net";
 import { pipeline } from "node:stream/promises";
+import { Agent, ProxyAgent, setGlobalDispatcher } from "undici";
+import { SocksProxyAgent } from "socks-proxy-agent";
 
 export type LookupRecord = { address: string; family: number };
 export type LookupFn = (host: string) => Promise<LookupRecord[]>;
@@ -19,6 +21,45 @@ let customLookup: LookupFn | null = null;
 /** Test hook to override DNS resolution without bypassing callback `dns.lookup` in production. */
 export function setLookupForTest(fn: LookupFn | null): void {
   customLookup = fn;
+}
+
+/** Configured proxy URL (if any) from environment. */
+export const CONFIGURED_PROXY =
+  process.env.BIBLIO_PROXY ||
+  process.env.HTTPS_PROXY ||
+  process.env.HTTP_PROXY ||
+  process.env.ALL_PROXY ||
+  undefined;
+
+// Initialize undici proxy dispatcher if proxy environment variable is present.
+if (CONFIGURED_PROXY) {
+  try {
+    const proxyUrl = new URL(CONFIGURED_PROXY);
+    if (proxyUrl.protocol.startsWith("socks")) {
+      const socks = new SocksProxyAgent(CONFIGURED_PROXY);
+      const fakeReq = { destroy() {}, emit() {} };
+      const agent = new Agent({
+        connect(opts: any, cb: (err: Error | null, socket: any) => void) {
+          const port = opts.port ? parseInt(opts.port, 10) : (opts.protocol === "https:" ? 443 : 80);
+          const reqOpts = {
+            host: opts.hostname || opts.host,
+            port,
+            secureEndpoint: opts.protocol === "https:",
+            servername: opts.servername || opts.hostname || opts.host,
+          };
+          socks.connect(fakeReq as any, reqOpts).then(
+            (sock) => cb(null, sock),
+            (err) => cb(err, null)
+          );
+        },
+      });
+      setGlobalDispatcher(agent);
+    } else {
+      setGlobalDispatcher(new ProxyAgent(CONFIGURED_PROXY));
+    }
+  } catch (e) {
+    console.error(`[biblio-mcp] Failed to configure proxy dispatcher from ${CONFIGURED_PROXY}:`, (e as Error).message);
+  }
 }
 
 function defaultLookup(host: string): Promise<LookupRecord[]> {

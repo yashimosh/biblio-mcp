@@ -25,11 +25,10 @@
   },
   "scripts": {
     "build": "tsc",
-    "test": "tsx --test test/**/*.test.ts",
+    "test": "npm run build && node --test",
     "dev": "tsx src/index.ts",
     "start": "node dist/index.js",
     "smoke": "tsx scripts/smoke.ts",
-    "test": "npm run build && node --test",
     "prepublishOnly": "npm run build"
   },
   "keywords": [
@@ -58,6 +57,7 @@
   "dependencies": {
     "@modelcontextprotocol/sdk": "1.31.0",
     "cheerio": "1.0.0",
+    "socks-proxy-agent": "^10.1.0",
     "undici": "^6.21.0",
     "zod": "3.25.76"
   },
