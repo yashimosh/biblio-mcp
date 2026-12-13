@@ -18,6 +18,8 @@ import {
   scihub,
 } from "./providers/index.js";
 import type { SourceId } from "./types.js";
+import { findBookFile } from "./find-book-file.js";
+import type { FindBookFileInput } from "./find-book-file.js";
 
 // package.json sits one level above both src/ and dist/.
 const { version } = createRequire(import.meta.url)("../package.json");
@@ -29,6 +31,26 @@ const json = (data: unknown, isError = false) => ({
   content: [{ type: "text" as const, text: JSON.stringify(data, null, 2) }],
 });
 
+const unique = <T>(values: T[]) => [...new Set(values)];
+const findBookFileInput = {
+  title: z.string().trim().min(1).max(300),
+  author: z.string().trim().min(1).max(200).optional(),
+  format_priority: z.array(z.enum(["PDF", "EPUB"])).min(1).optional().transform((values) => unique(values ?? ["PDF", "EPUB"])),
+  language_priority: z.array(z.enum(["zh", "original"])).min(1).optional().transform((values) => unique(values ?? ["zh", "original"])),
+  allow_original: z.boolean().optional().default(true),
+  sources: z.array(z.enum(["annas", "libgen", "zlibrary"])).min(1).optional().transform((values) => unique(values ?? ["annas", "libgen", "zlibrary"])),
+  limit: z.number().int().min(1).max(10).optional().default(5),
+  resolve_links: z.boolean().optional().default(true),
+};
+
+// This high-level, read-only tool deliberately never calls getBuffer or fs APIs.
+server.tool(
+  "find_book_file",
+  "Find a likely book file by title and optional author. Searches preferred editions " +
+    "and returns only catalog metadata, detail pages, and optional download links; it never downloads or writes a file.",
+  findBookFileInput,
+  async (input) => json(await findBookFile(input as FindBookFileInput))
+);
 // ---------------------------------------------------------------------------
 // search_books — the headline tool
 // ---------------------------------------------------------------------------

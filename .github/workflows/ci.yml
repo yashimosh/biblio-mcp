@@ -15,6 +15,7 @@ jobs:
           node-version: 20
           cache: npm
       - run: npm ci
+      - run: npm run build
       - run: npm test
       # Verify the built server starts and lists its tools over stdio.
       - name: Smoke-check MCP handshake
@@ -22,4 +23,5 @@ jobs:
           printf '%s\n%s\n' \
             '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"ci","version":"1"}}}' \
             '{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}' \
-            | node dist/index.js | grep -q search_books
+            | node dist/index.js | tee /tmp/biblio-tools.json | grep -q search_books
+          grep -q find_book_file /tmp/biblio-tools.json

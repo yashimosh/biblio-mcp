@@ -21,10 +21,11 @@
     "url": "https://github.com/yashimosh/biblio-mcp/issues"
   },
   "engines": {
-    "node": ">=18"
+    "node": ">=20"
   },
   "scripts": {
     "build": "tsc",
+    "test": "tsx --test test/**/*.test.ts",
     "dev": "tsx src/index.ts",
     "start": "node dist/index.js",
     "smoke": "tsx scripts/smoke.ts",
@@ -57,6 +58,7 @@
   "dependencies": {
     "@modelcontextprotocol/sdk": "1.31.0",
     "cheerio": "1.0.0",
+    "undici": "^6.21.0",
     "zod": "3.25.76"
   },
   "devDependencies": {

@@ -60,3 +60,45 @@ export interface SearchResult<T> {
   results: T[];
   errors: SourceError[];
 }
+
+/** A deliberately cautious relation between editions of the same work. */
+export interface WorkAlias {
+  requestedTitle: string;
+  requestedAuthor?: string;
+  chinese: { title: string; author: string; isbn: string };
+  original: { title: string; author: string; isbns: string[] };
+  relation: "candidate";
+  evidence: string[];
+}
+
+export type FileFormat = "PDF" | "EPUB";
+export type LanguagePreference = "zh" | "original";
+
+export interface BookFileQuery {
+  query: string;
+  kind: "requested" | "chinese_isbn" | "original_title" | "original_isbn" | "metadata";
+  language: LanguagePreference;
+  reason: string;
+}
+
+export interface MetadataRecord {
+  source: "google_books" | "open_library";
+  title: string;
+  authors: string[];
+  isbn?: string;
+  language?: string;
+  url?: string;
+}
+
+export interface MetadataResolution {
+  records: MetadataRecord[];
+  errors: string[];
+}
+
+export interface BookFileCandidate extends Book {
+  score: number;
+  matchReasons: string[];
+  matchedQuery: string;
+  /** Resolved links only; `direct: true` is a file URL, otherwise a detail page. */
+  links: DownloadLink[];
+}
